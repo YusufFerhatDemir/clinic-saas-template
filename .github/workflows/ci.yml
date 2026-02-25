@@ -1,0 +1,312 @@
+# CI/CD Pipeline - Runs on push to main/develop only
+# Lint + unit tests + build + smoke E2E + deploy staging/production
+# For full E2E matrix, see pr-main-gate.yml
+
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: "22"
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  deployments: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  # ══════════════════════════════════════════════
+  # STAGE 1: Core Checks (Parallel)
+  # ══════════════════════════════════════════════
+  lint:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run TypeScript check
+        run: npm run typecheck
+
+      - name: Run ESLint
+        run: npm run lint
+
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run tests with coverage
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+  # ══════════════════════════════════════════════
+  # STAGE 2: Build
+  # ══════════════════════════════════════════════
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build application
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.VITE_STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          VITE_APP_ENV: ${{ secrets.VITE_APP_ENV }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build/
+          retention-days: 7
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: Smoke E2E Tests
+  # ══════════════════════════════════════════════
+  e2e-quick:
+    name: E2E Quick Tests (Smoke)
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 12
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: "chromium"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+
+      - name: Serve build and run smoke tests
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+          npx playwright test --project=chromium --grep="@smoke|login|auth" --grep-invert="@slow"
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-quick
+          path: playwright-report/
+          retention-days: 7
+
+  # ══════════════════════════════════════════════
+  # STAGE 4: Deploy to Cloudflare Pages (Production)
+  # ══════════════════════════════════════════════
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [build, e2e-quick]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment:
+      name: production
+      url: "{{APP_URL}}"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/pages-action@v1
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          projectName: "{{CF_PROJECT_NAME}}"
+          directory: build
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+  # ══════════════════════════════════════════════
+  # STAGE 4: Deploy to Cloudflare Pages (Staging)
+  # ══════════════════════════════════════════════
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [build, e2e-quick]
+    if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
+    environment:
+      name: staging
+      url: "{{STAGING_URL}}"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+
+      - name: Deploy to Cloudflare Pages (Staging)
+        uses: cloudflare/pages-action@v1
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          projectName: "{{CF_PROJECT_NAME}}-staging"
+          directory: build
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+  # ══════════════════════════════════════════════
+  # STAGE 5: Post-Deploy Health Check
+  # ══════════════════════════════════════════════
+  post-deploy-health:
+    name: Post-Deploy Health Check
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.deploy-production.result == 'success'
+    steps:
+      - name: Wait for deployment propagation
+        run: sleep 30
+
+      - name: Health check with retry
+        id: health
+        run: |
+          for i in 1 2 3 4 5; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "{{APP_URL}}")
+            if [ "$STATUS" = "200" ]; then
+              echo "Health check passed (attempt $i)"
+              echo "healthy=true" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+            echo "Attempt $i failed (status: $STATUS), retrying in 10s..."
+            sleep 10
+          done
+          echo "Health check failed after 5 attempts"
+          echo "healthy=false" >> $GITHUB_OUTPUT
+          exit 1
+
+      - name: Health check summary
+        if: always()
+        run: |
+          echo "## Post-Deploy Health Check" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          if [ "${{ steps.health.outputs.healthy }}" = "true" ]; then
+            echo "Production is healthy and responding" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Production health check FAILED" >> $GITHUB_STEP_SUMMARY
+            echo "URL: {{APP_URL}}" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  # ══════════════════════════════════════════════
+  # STAGE 5: Post-Deploy Notification
+  # ══════════════════════════════════════════════
+  post-deploy-notify:
+    name: Deploy Notification
+    runs-on: ubuntu-latest
+    needs: [deploy-production, post-deploy-health, e2e-quick]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - name: Send notification
+        # {{NOTIFICATION_CHANNEL}}: Configure your notification integration here.
+        # Examples: Slack webhook, Discord webhook, Telegram bot, email, etc.
+        # Below is a generic curl-based webhook example.
+        env:
+          NOTIFICATION_WEBHOOK_URL: ${{ secrets.NOTIFICATION_WEBHOOK_URL }}
+        run: |
+          DEPLOY="${{ needs.deploy-production.result }}"
+          HEALTH="${{ needs.post-deploy-health.result }}"
+          E2E="${{ needs.e2e-quick.result }}"
+          SHA="${{ github.sha }}"
+          SHORT_SHA="${SHA:0:7}"
+
+          if [ "$DEPLOY" = "success" ] && [ "$HEALTH" = "success" ]; then
+            STATUS="Success"
+          else
+            STATUS="Failed"
+          fi
+
+          # Generic webhook notification (adapt to your channel)
+          # Supports: Slack, Discord, Telegram, or any webhook-compatible service
+          MESSAGE=$(cat <<EOF
+          Deploy ${STATUS}
+
+          Branch: main
+          Commit: ${SHORT_SHA}
+          Triggered by: ${{ github.actor }}
+
+          Results:
+          - Deploy: ${DEPLOY}
+          - Health Check: ${HEALTH}
+          - E2E Smoke: ${E2E}
+
+          Details: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+          )
+
+          if [ -n "$NOTIFICATION_WEBHOOK_URL" ]; then
+            curl -s -X POST "$NOTIFICATION_WEBHOOK_URL" \
+              -H "Content-Type: application/json" \
+              -d "{\"text\": \"${MESSAGE}\"}" || true
+          else
+            echo "NOTIFICATION_WEBHOOK_URL not set, skipping notification"
+          fi

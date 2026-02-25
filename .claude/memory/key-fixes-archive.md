@@ -1,0 +1,13 @@
+# Key Fixes Archive
+
+<!--
+MEMORY.md 200 satırı aştığında, eski key fixes buraya taşınır.
+Kronolojik sıralama: en yeni en üstte.
+
+Format:
+## YYYY-MM-DD: Kısa başlık
+- **Problem**: ...
+- **Root Cause**: ...
+- **Fix**: ...
+- **Key Lesson**: ...
+-->

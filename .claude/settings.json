@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run dev)",
+      "Bash(npm run build)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run lint)",
+      "Bash(npm run test:run)",
+      "Bash(npx supabase *)",
+      "Bash(gh *)",
+      "Bash(git *)"
+    ],
+    "deny": []
+  },
+  "enabledPlugins": [
+    "@anthropic-ai/claude-code-playwright"
+  ],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash(git push*)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Pre-push: Ensure typecheck and lint pass before pushing'"
+          }
+        ]
+      }
+    ]
+  }
+}

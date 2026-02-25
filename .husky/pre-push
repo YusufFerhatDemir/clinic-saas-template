@@ -1,0 +1,45 @@
+#!/bin/sh
+
+# Layer 1: Local Shield - Pre-push validation
+# TypeScript check + ESLint + changed-file unit tests
+
+echo "Pre-push checks starting..."
+
+# 1. TypeScript type check
+echo "Running TypeScript check..."
+npm run typecheck
+if [ $? -ne 0 ]; then
+  echo "TypeScript errors found! Push blocked."
+  exit 1
+fi
+
+# 2. ESLint check
+echo "Running ESLint..."
+npm run lint
+if [ $? -ne 0 ]; then
+  echo "ESLint errors found! Push blocked."
+  exit 1
+fi
+
+# 3. Unit tests for changed files only
+# Pre-push hook stdin: <local_ref> <local_sha> <remote_ref> <remote_sha>
+# Use remote SHA as comparison base to cover ALL commits being pushed
+COMPARE_BASE=""
+while read -r _local_ref _local_sha _remote_ref remote_sha; do
+  if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
+    # New branch -- compare against merge-base with main
+    COMPARE_BASE=$(git merge-base origin/main HEAD 2>/dev/null || echo "HEAD~1")
+  else
+    COMPARE_BASE="$remote_sha"
+  fi
+done
+COMPARE_BASE="${COMPARE_BASE:-HEAD~1}"
+
+echo "Running unit tests for changed files..."
+npx vitest run --changed "$COMPARE_BASE" --passWithNoTests
+if [ $? -ne 0 ]; then
+  echo "Unit test failures found! Push blocked."
+  exit 1
+fi
+
+echo "All checks passed. Push continuing..."

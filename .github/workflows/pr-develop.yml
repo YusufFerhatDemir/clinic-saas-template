@@ -1,0 +1,212 @@
+# CI for Pull Requests targeting develop branch
+# Runs lint + unit + build + E2E (Chromium only) + Bundle check
+# Full cross-browser + accessibility tests run in pr-main-gate.yml (main branch PRs)
+
+name: PR Tests (Develop)
+
+on:
+  pull_request:
+    branches: [develop]
+
+concurrency:
+  group: pr-develop-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  # Lint and Type Check
+  lint:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run TypeScript check
+        run: npm run typecheck
+
+      - name: Run ESLint
+        run: npm run lint
+
+  # Unit Tests
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run tests
+        run: npm run test:run
+
+  # Build
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build application
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.VITE_STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          VITE_APP_ENV: ${{ secrets.VITE_APP_ENV }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build/
+          retention-days: 1
+
+  # E2E Tests - Chromium
+  e2e-chromium:
+    name: E2E - Chromium
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 35
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: "chromium"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+
+      - name: Run E2E tests
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+          npx playwright test --project=chromium --max-failures=10
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-chromium-results
+          path: playwright-report/
+          retention-days: 3
+
+  # Bundle Size Check
+  bundle-check:
+    name: Bundle Size Check
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+
+      - name: Check bundle size
+        run: |
+          echo "## Bundle Size Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          JS_SIZE=$(find build/assets -name "*.js" -exec du -cb {} + 2>/dev/null | tail -1 | cut -f1 || echo "0")
+          CSS_SIZE=$(find build/assets -name "*.css" -exec du -cb {} + 2>/dev/null | tail -1 | cut -f1 || echo "0")
+          TOTAL_SIZE=$(find build -exec du -cb {} + 2>/dev/null | tail -1 | cut -f1 || echo "0")
+
+          JS_KB=$((JS_SIZE / 1024))
+          CSS_KB=$((CSS_SIZE / 1024))
+          TOTAL_KB=$((TOTAL_SIZE / 1024))
+
+          JS_COUNT=$(find build/assets -name "*.js" 2>/dev/null | wc -l | tr -d ' ')
+          CSS_COUNT=$(find build/assets -name "*.css" 2>/dev/null | wc -l | tr -d ' ')
+
+          echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| JS Bundle | ${JS_KB} KB ($JS_COUNT files) |" >> $GITHUB_STEP_SUMMARY
+          echo "| CSS Bundle | ${CSS_KB} KB ($CSS_COUNT files) |" >> $GITHUB_STEP_SUMMARY
+          echo "| Total Build | ${TOTAL_KB} KB |" >> $GITHUB_STEP_SUMMARY
+
+          # Warn if JS is too large (> 2MB uncompressed)
+          if [ "$JS_SIZE" -gt 2097152 ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "> WARNING: JS bundle exceeds 2MB!" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  # Summary
+  summary:
+    name: PR Summary
+    runs-on: ubuntu-latest
+    needs: [lint, test, build, e2e-chromium, bundle-check]
+    if: always()
+    steps:
+      - name: Create summary
+        run: |
+          echo "## PR Test Results (Develop)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Core Checks" >> $GITHUB_STEP_SUMMARY
+          echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Lint & TypeCheck | ${{ needs.lint.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit Tests | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build | ${{ needs.build.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### E2E Tests" >> $GITHUB_STEP_SUMMARY
+          echo "| Browser | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Chromium | ${{ needs.e2e-chromium.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "> Full cross-browser + accessibility tests run on main PR gate" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Quality Checks" >> $GITHUB_STEP_SUMMARY
+          echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Bundle Size | ${{ needs.bundle-check.result }} |" >> $GITHUB_STEP_SUMMARY

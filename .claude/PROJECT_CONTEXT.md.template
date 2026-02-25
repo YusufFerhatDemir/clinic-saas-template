@@ -1,0 +1,47 @@
+# Project Context — {{CLINIC_NAME}}
+
+## Business Domain
+<!-- Klinik uzmanlık alanı, iş modeli, hedef kullanıcılar -->
+
+## Architectural Decisions
+<!-- Neden bu teknolojiler seçildi? Alternatifler neydi? -->
+
+| Decision | Choice | Reasoning |
+|----------|--------|-----------|
+| Frontend | React + Vite | Fast HMR, modern build |
+| Backend | Supabase | Auth + DB + Storage + Edge Functions |
+| CSS | Tailwind + Shadcn/ui | Utility-first + accessible components |
+| State | TanStack Query | Server state, caching, optimistic updates |
+| Deploy | Cloudflare Pages | Edge, fast, free tier |
+
+## Data Model
+<!-- Temel tablolar ve ilişkileri -->
+
+```
+auth.users (Supabase managed)
+  └── patient_profiles (1:1)
+  └── doctor_profiles (1:1)
+  └── messages (1:N)
+  └── appointments (1:N)
+  └── payments (1:N)
+  └── support_tickets (1:N)
+```
+
+## Security Model
+<!-- RLS, auth hooks, rate limiting, audit logging -->
+- RLS on all tables (app_metadata, NOT user_metadata)
+- SECURITY DEFINER + SET search_path = '' for all RPCs
+- Rate limiting: Redis (Upstash) + in-memory fallback
+- Audit logging: Timestamp noise-suppressed triggers
+
+## Integration Map
+<!-- Harici servisler ve nasıl bağlandıkları -->
+
+## Performance Notes
+<!-- Known bottlenecks, optimization strategies -->
+
+## Tech Debt
+<!-- Bilinen teknik borçlar -->
+
+## Workflow
+<!-- Branch strategy, PR process, deploy flow -->

@@ -1,0 +1,100 @@
+name: "Detect Test Scope"
+description: "Analyze changed files to determine which E2E tests should run"
+
+outputs:
+  run_e2e:
+    description: "Whether to run E2E tests"
+    value: ${{ steps.detect.outputs.run_e2e }}
+  test_grep:
+    description: "Playwright --grep filter pattern"
+    value: ${{ steps.detect.outputs.test_grep }}
+  run_all:
+    description: "Whether to run ALL E2E tests"
+    value: ${{ steps.detect.outputs.run_all }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Get changed files
+      id: changed
+      shell: bash
+      run: |
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          CHANGED=$(git diff --name-only ${{ github.event.pull_request.base.sha }} ${{ github.sha }} || echo "")
+        else
+          CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "")
+        fi
+        echo "files<<EOF" >> $GITHUB_OUTPUT
+        echo "$CHANGED" >> $GITHUB_OUTPUT
+        echo "EOF" >> $GITHUB_OUTPUT
+
+    - name: Detect test scope
+      id: detect
+      shell: bash
+      run: |
+        CHANGED="${{ steps.changed.outputs.files }}"
+
+        # Default: no E2E
+        RUN_E2E="false"
+        RUN_ALL="false"
+        TEST_GREP=""
+
+        # Skip-only patterns (no frontend impact)
+        SKIP_ONLY="true"
+        while IFS= read -r file; do
+          [ -z "$file" ] && continue
+          case "$file" in
+            supabase/*|workers/*|docs/*|*.md|.github/*.yml|scripts/*) ;;
+            *) SKIP_ONLY="false" ;;
+          esac
+        done <<< "$CHANGED"
+
+        if [ "$SKIP_ONLY" = "true" ]; then
+          echo "run_e2e=false" >> $GITHUB_OUTPUT
+          echo "run_all=false" >> $GITHUB_OUTPUT
+          echo "test_grep=" >> $GITHUB_OUTPUT
+          echo "No frontend changes detected - skipping E2E"
+          exit 0
+        fi
+
+        # Check for broad-impact changes (run ALL)
+        if echo "$CHANGED" | grep -qE "^(src/components/ui/|src/layouts/|src/contexts/|src/hooks/|src/lib/|src/services/|e2e/|playwright\.config\.ts|package\.json|package-lock\.json|vite\.config\.ts)"; then
+          RUN_E2E="true"
+          RUN_ALL="true"
+          echo "Broad-impact changes detected - running ALL E2E tests"
+        else
+          # Check for portal-specific changes
+          GREP_PARTS=""
+
+          if echo "$CHANGED" | grep -qE "^src/components/patient/|^src/pages/.*[Pp]atient|^src/pages/.*[Dd]ashboard"; then
+            GREP_PARTS="${GREP_PARTS:+$GREP_PARTS|}patient|dashboard"
+            RUN_E2E="true"
+          fi
+
+          if echo "$CHANGED" | grep -qE "^src/components/doctor/|^src/pages/.*[Dd]octor"; then
+            GREP_PARTS="${GREP_PARTS:+$GREP_PARTS|}doctor"
+            RUN_E2E="true"
+          fi
+
+          if echo "$CHANGED" | grep -qE "^src/components/admin/|^src/pages/.*[Aa]dmin"; then
+            GREP_PARTS="${GREP_PARTS:+$GREP_PARTS|}admin"
+            RUN_E2E="true"
+          fi
+
+          if echo "$CHANGED" | grep -qE "^src/.*[Aa]uth|^src/.*[Ll]ogin|^src/.*[Rr]egister"; then
+            GREP_PARTS="${GREP_PARTS:+$GREP_PARTS|}auth|login"
+            RUN_E2E="true"
+          fi
+
+          if [ -n "$GREP_PARTS" ]; then
+            TEST_GREP="$GREP_PARTS"
+          fi
+
+          if [ "$RUN_E2E" = "true" ]; then
+            echo "Portal-specific changes detected - running targeted E2E: $TEST_GREP"
+          fi
+        fi
+
+        echo "run_e2e=$RUN_E2E" >> $GITHUB_OUTPUT
+        echo "run_all=$RUN_ALL" >> $GITHUB_OUTPUT
+        echo "test_grep=$TEST_GREP" >> $GITHUB_OUTPUT

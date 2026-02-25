@@ -1,0 +1,495 @@
+# Comprehensive gate for PRs targeting main branch
+# Full cross-browser E2E, visual regression, accessibility, security, performance
+# Dependabot patch/minor PRs get a lighter matrix (Chromium only) to save CI costs
+
+name: Main PR Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: pr-main-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+  actions: read
+
+jobs:
+  # ══════════════════════════════════════════════
+  # STAGE 0: Detect PR type (Dependabot vs human)
+  # ══════════════════════════════════════════════
+  detect-pr-type:
+    name: Detect PR Type
+    runs-on: ubuntu-latest
+    outputs:
+      is_dependabot: ${{ steps.check.outputs.is_dependabot }}
+    steps:
+      - name: Check if Dependabot PR
+        id: check
+        run: |
+          if [[ "${{ github.actor }}" == "dependabot[bot]" ]]; then
+            echo "is_dependabot=true" >> $GITHUB_OUTPUT
+            echo "Dependabot PR detected - will use lightweight E2E matrix"
+          else
+            echo "is_dependabot=false" >> $GITHUB_OUTPUT
+            echo "Human PR - will use full E2E matrix"
+          fi
+
+  # ══════════════════════════════════════════════
+  # STAGE 1: Core Checks (Parallel)
+  # ══════════════════════════════════════════════
+  lint:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: TypeScript check
+        run: npm run typecheck
+      - name: Run ESLint
+        run: npm run lint
+
+  unit-test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run tests with coverage
+        run: npm run test:coverage
+
+  # ══════════════════════════════════════════════
+  # STAGE 2: Build
+  # ══════════════════════════════════════════════
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [lint, unit-test]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build application
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.VITE_STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          VITE_APP_ENV: ${{ secrets.VITE_APP_ENV }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build/
+          retention-days: 1
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: E2E Full Matrix (Human PRs only)
+  # 5 browser configs with 2 shards each for slow browsers
+  # ══════════════════════════════════════════════
+  e2e-matrix:
+    name: "E2E - ${{ matrix.project }} (${{ matrix.shard }}/${{ matrix.totalShards }})"
+    runs-on: ubuntu-latest
+    needs: [build, detect-pr-type]
+    if: needs.detect-pr-type.outputs.is_dependabot != 'true'
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: "chromium", browser: "chromium", shard: 1, totalShards: 1 }
+          - { project: "firefox", browser: "firefox", shard: 1, totalShards: 2 }
+          - { project: "firefox", browser: "firefox", shard: 2, totalShards: 2 }
+          - { project: "webkit", browser: "webkit", shard: 1, totalShards: 2 }
+          - { project: "webkit", browser: "webkit", shard: 2, totalShards: 2 }
+          - { project: "Mobile Chrome", browser: "chromium", shard: 1, totalShards: 1 }
+          - { project: "Mobile Safari", browser: "webkit", shard: 1, totalShards: 2 }
+          - { project: "Mobile Safari", browser: "webkit", shard: 2, totalShards: 2 }
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+      MOZ_DISABLE_CONTENT_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: "${{ matrix.browser }}"
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+      - name: Run E2E tests
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+          npx playwright test --project="${{ matrix.project }}" --shard=${{ matrix.shard }}/${{ matrix.totalShards }}
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: "e2e-${{ matrix.project }}-shard${{ matrix.shard }}"
+          path: |
+            playwright-report/
+            e2e-results/
+          retention-days: 7
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: E2E Light (Dependabot PRs only)
+  # Chromium-only smoke test for dependency updates
+  # ══════════════════════════════════════════════
+  e2e-dependabot:
+    name: "E2E - Chromium (Dependabot)"
+    runs-on: ubuntu-latest
+    needs: [build, detect-pr-type]
+    if: needs.detect-pr-type.outputs.is_dependabot == 'true'
+    timeout-minutes: 35
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: "chromium"
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+      - name: Run E2E tests (Chromium only)
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+          npx playwright test --project=chromium
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-dependabot-chromium
+          path: |
+            playwright-report/
+            e2e-results/
+          retention-days: 3
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: Visual Regression Tests (Human PRs only)
+  # ══════════════════════════════════════════════
+  visual-regression:
+    name: Visual Regression
+    runs-on: ubuntu-latest
+    needs: [build, detect-pr-type]
+    if: needs.detect-pr-type.outputs.is_dependabot != 'true'
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+    steps:
+      - name: Install git-lfs
+        run: apt-get update && apt-get install -y git-lfs
+      - name: Setup git-lfs
+        run: git lfs install --system
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: "chromium"
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+      - name: Run visual tests
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+          npx playwright test --project=visual
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+      - name: Upload visual results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-regression-results
+          path: |
+            playwright-report/
+            e2e-results/
+            e2e/**/*.png
+          retention-days: 14
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: Accessibility Full Audit (Human PRs only)
+  # ══════════════════════════════════════════════
+  a11y-full:
+    name: Accessibility Audit
+    runs-on: ubuntu-latest
+    needs: [build, detect-pr-type]
+    if: needs.detect-pr-type.outputs.is_dependabot != 'true'
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: "chromium"
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+      - name: Run accessibility tests
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+          npx playwright test --project=accessibility
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+      - name: Upload a11y results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-full-results
+          path: |
+            playwright-report/
+            e2e-results/
+          retention-days: 7
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: Security Scan
+  # ══════════════════════════════════════════════
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: NPM Audit
+        id: audit
+        run: |
+          npm audit --json > audit-results.json 2>/dev/null || true
+
+          if [ -f audit-results.json ] && [ -s audit-results.json ]; then
+            CRITICAL=$(jq '.metadata.vulnerabilities.critical // 0' audit-results.json)
+            HIGH=$(jq '.metadata.vulnerabilities.high // 0' audit-results.json)
+
+            echo "critical=$CRITICAL" >> $GITHUB_OUTPUT
+            echo "high=$HIGH" >> $GITHUB_OUTPUT
+
+            echo "## Security Scan" >> $GITHUB_STEP_SUMMARY
+            echo "| Severity | Count |" >> $GITHUB_STEP_SUMMARY
+            echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
+            echo "| Critical | $CRITICAL |" >> $GITHUB_STEP_SUMMARY
+            echo "| High | $HIGH |" >> $GITHUB_STEP_SUMMARY
+
+            if [ "$CRITICAL" -gt 0 ]; then
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "> WARNING: Critical vulnerabilities found!" >> $GITHUB_STEP_SUMMARY
+            fi
+          else
+            echo "critical=0" >> $GITHUB_OUTPUT
+            echo "high=0" >> $GITHUB_OUTPUT
+            echo "## Security Scan: Clean" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  # ══════════════════════════════════════════════
+  # STAGE 3: Performance Check
+  # ══════════════════════════════════════════════
+  performance:
+    name: Performance Check
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+      - name: Analyze bundle
+        run: |
+          JS_SIZE=$(find build/assets -name "*.js" -exec du -cb {} + 2>/dev/null | tail -1 | cut -f1 || echo "0")
+          CSS_SIZE=$(find build/assets -name "*.css" -exec du -cb {} + 2>/dev/null | tail -1 | cut -f1 || echo "0")
+          TOTAL=$(find build -exec du -cb {} + 2>/dev/null | tail -1 | cut -f1 || echo "0")
+
+          JS_KB=$((JS_SIZE / 1024))
+          CSS_KB=$((CSS_SIZE / 1024))
+          TOTAL_KB=$((TOTAL / 1024))
+          CHUNK_COUNT=$(find build/assets -name "*.js" 2>/dev/null | wc -l | tr -d ' ')
+
+          echo "## Performance Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| JS Bundle | ${JS_KB} KB |" >> $GITHUB_STEP_SUMMARY
+          echo "| CSS Bundle | ${CSS_KB} KB |" >> $GITHUB_STEP_SUMMARY
+          echo "| Total Build | ${TOTAL_KB} KB |" >> $GITHUB_STEP_SUMMARY
+          echo "| JS Chunks | $CHUNK_COUNT |" >> $GITHUB_STEP_SUMMARY
+
+          if [ "$JS_SIZE" -gt 2097152 ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "> WARNING: JS bundle exceeds 2MB uncompressed!" >> $GITHUB_STEP_SUMMARY
+          fi
+
+  # ══════════════════════════════════════════════
+  # STAGE 4: Gate Check (Final Verdict)
+  # ══════════════════════════════════════════════
+  gate-check:
+    name: Gate Check
+    runs-on: ubuntu-latest
+    needs:
+      [detect-pr-type, e2e-matrix, e2e-dependabot, visual-regression, a11y-full, security-scan, performance]
+    if: always()
+    steps:
+      - name: Evaluate results
+        id: gate
+        run: |
+          IS_DEPENDABOT="${{ needs.detect-pr-type.outputs.is_dependabot }}"
+          E2E_FULL="${{ needs.e2e-matrix.result }}"
+          E2E_LIGHT="${{ needs.e2e-dependabot.result }}"
+          VISUAL="${{ needs.visual-regression.result }}"
+          A11Y="${{ needs.a11y-full.result }}"
+          SECURITY="${{ needs.security-scan.result }}"
+          PERF="${{ needs.performance.result }}"
+
+          GATE_PASS="true"
+
+          if [ "$IS_DEPENDABOT" = "true" ]; then
+            echo "## Main PR Gate Results (Dependabot - Light)" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
+            echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+            echo "| E2E Chromium | $E2E_LIGHT |" >> $GITHUB_STEP_SUMMARY
+            echo "| Security Scan | $SECURITY |" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "> Visual, A11y, and multi-browser tests skipped for Dependabot PRs" >> $GITHUB_STEP_SUMMARY
+
+            if [ "$E2E_LIGHT" != "success" ]; then
+              echo "::error::Dependabot E2E tests failed!"
+              GATE_PASS="false"
+            fi
+          else
+            echo "## Main PR Gate Results (Full)" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "### Required Checks" >> $GITHUB_STEP_SUMMARY
+            echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
+            echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+            echo "| E2E Tests (5 Browsers) | $E2E_FULL |" >> $GITHUB_STEP_SUMMARY
+            echo "| Visual Regression | $VISUAL |" >> $GITHUB_STEP_SUMMARY
+            echo "| Accessibility | $A11Y |" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "### Advisory Checks" >> $GITHUB_STEP_SUMMARY
+            echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
+            echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+            echo "| Security Scan | $SECURITY |" >> $GITHUB_STEP_SUMMARY
+            echo "| Performance | $PERF |" >> $GITHUB_STEP_SUMMARY
+
+            if [ "$E2E_FULL" != "success" ]; then
+              echo "::error::E2E tests failed!"
+              GATE_PASS="false"
+            fi
+            if [ "$VISUAL" != "success" ]; then
+              echo "::error::Visual regression tests failed!"
+              GATE_PASS="false"
+            fi
+            if [ "$A11Y" != "success" ]; then
+              echo "::error::Accessibility tests failed!"
+              GATE_PASS="false"
+            fi
+          fi
+
+          echo "" >> $GITHUB_STEP_SUMMARY
+          if [ "$GATE_PASS" = "true" ]; then
+            echo "### Gate: PASSED" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### Gate: FAILED" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          echo "pass=$GATE_PASS" >> $GITHUB_OUTPUT
+
+      - name: Fail gate if checks failed
+        if: steps.gate.outputs.pass != 'true'
+        run: exit 1

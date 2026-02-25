@@ -1,0 +1,43 @@
+name: Setup Playwright
+description: Install Playwright browsers with version read from package.json
+
+inputs:
+  browsers:
+    description: Space-separated list of browsers to install
+    required: false
+    default: "chromium"
+
+outputs:
+  version:
+    description: Playwright version from package.json (e.g. 1.50.0)
+    value: ${{ steps.version.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read Playwright version from package.json
+      id: version
+      run: |
+        PW_VERSION=$(node -p "require('./package.json').devDependencies['@playwright/test'].replace('^','').replace('~','')")
+        echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+        echo "Playwright version: ${PW_VERSION}"
+      shell: bash
+
+    - name: Compute browser list
+      id: browsers
+      # The "setup" project in playwright.config.ts uses chromium
+      # (Desktop Chrome). Every other project depends on "setup",
+      # so chromium must ALWAYS be installed -- even for webkit/firefox jobs.
+      run: |
+        REQUESTED="${{ inputs.browsers }}"
+        if echo "$REQUESTED" | grep -qw "chromium"; then
+          echo "list=$REQUESTED" >> "$GITHUB_OUTPUT"
+        else
+          echo "list=chromium $REQUESTED" >> "$GITHUB_OUTPUT"
+          echo "Added chromium (required by auth setup project)"
+        fi
+      shell: bash
+
+    - name: Install Playwright browsers
+      run: npx playwright install ${{ steps.browsers.outputs.list }} --with-deps
+      shell: bash

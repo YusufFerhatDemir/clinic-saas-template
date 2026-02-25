@@ -1,0 +1,72 @@
+# {{CLINIC_NAME}} — Claude Code Project Context
+
+## Quick Summary
+
+{{CLINIC_SPECIALTY}} clinic platform with 3 portals: Patient, Doctor, Admin.
+Built with **Vite + React + TypeScript + Supabase**.
+
+## Tech Stack
+
+| Layer | Technology |
+|-------|-----------|
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Shadcn/ui |
+| Backend | Supabase (PostgreSQL, Auth, Storage, Edge Functions) |
+| Payments | {{PAYMENT_PROVIDER}} |
+| Email | Resend |
+| SMS | {{SMS_PROVIDER}} |
+| Monitoring | Sentry |
+| CI/CD | GitHub Actions + Cloudflare Pages |
+
+## Test Credentials
+
+| Role | Email Env Var | Password Env Var |
+|------|---------------|------------------|
+| Patient | `E2E_TEST_PATIENT_EMAIL` | `E2E_TEST_PATIENT_PASSWORD` |
+| Doctor | `E2E_TEST_DOCTOR_EMAIL` | `E2E_TEST_DOCTOR_PASSWORD` |
+| Admin | `E2E_TEST_ADMIN_EMAIL` | `E2E_TEST_ADMIN_PASSWORD` |
+
+## Common Commands
+
+```bash
+npm run dev          # Start dev server
+npm run build        # Production build
+npm run typecheck    # TypeScript check
+npm run lint         # ESLint check
+npm run test:run     # Unit tests
+```
+
+## Key Patterns
+
+### Auth Architecture (Split Context)
+```
+AuthProvider
+├── useAuthState()    # Read-only state
+├── useAuthActions()  # signIn, signOut, signUp
+└── useProfile()      # Profile data
+```
+
+### Route Guards
+| Guard | Access |
+|-------|--------|
+| `PatientRoute` | Patient only |
+| `DoctorRoute` | Doctor only |
+| `AdminRoute` | Admin only |
+| `StaffRoute` | Doctor OR Admin |
+
+## Code Style
+- TypeScript strict mode
+- ESLint with React Hooks rules
+- Shadcn/ui components
+- Conventional commits: feat(), fix(), chore()
+- Never skip git hooks (--no-verify)
+
+## Detailed Reference
+| Topic | File |
+|-------|------|
+| Architecture | `docs/ARCHITECTURE.md` |
+| Database | `docs/DATABASE_PATTERNS.md` |
+| Security | `docs/SECURITY.md` |
+| Env vars | `docs/ENVIRONMENT_VARIABLES.md` |
+| CI/CD | `docs/CI_CD_ARCHITECTURE.md` |
+| Routes | `docs/SITEMAP.md` |
+| Integrations | `docs/INTEGRATIONS.md` |

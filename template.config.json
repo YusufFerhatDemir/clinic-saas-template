@@ -1,0 +1,81 @@
+{
+  "configured": false,
+  "version": "1.0.0",
+
+  "identity": {
+    "CLINIC_NAME": "",
+    "APP_SLUG": "",
+    "APP_URL": "",
+    "PRODUCTION_DOMAIN": "",
+    "STAGING_URL": "",
+    "SUPPORT_EMAIL": "",
+    "EMAIL_DOMAIN": "",
+    "BRAND_PRIMARY_COLOR": "#2563EB",
+    "BRAND_GRADIENT": "",
+    "DEFAULT_COUNTRY_CODE": "+90",
+    "ID_PREFIX": ""
+  },
+
+  "infrastructure": {
+    "GITHUB_OWNER": "",
+    "GITHUB_REPO": "",
+    "SUPABASE_REF": "",
+    "SUPABASE_URL": "",
+    "SENTRY_API_BASE": "sentry.io",
+    "WEBAUTHN_RP_ID": "",
+    "CF_PROJECT_NAME": ""
+  },
+
+  "languages": {
+    "default": "tr",
+    "supported": ["tr", "en"],
+    "dark_mode": "system"
+  },
+
+  "features": {
+    "core": {
+      "auth": true,
+      "database": true,
+      "three_portal_layout": true,
+      "ci_cd": true,
+      "sentry": true,
+      "rate_limiting": true,
+      "audit_logging": true,
+      "i18n": true
+    },
+    "optional": {
+      "stripe_payments": true,
+      "twilio_sms": true,
+      "video_call": false,
+      "google_calendar": false,
+      "pdf_generation": false,
+      "mfa_2fa": true,
+      "passkey": false,
+      "gdpr_delete": true,
+      "support_tickets": true,
+      "messaging": true,
+      "webhook_github_issues": false,
+      "telegram_notifications": false
+    }
+  },
+
+  "business": {
+    "specialty": "",
+    "payment_model": "per-visit",
+    "appointment_types": "both",
+    "treatment_types": []
+  },
+
+  "services": {
+    "supabase": { "configured": false },
+    "github": { "configured": false },
+    "stripe": { "configured": false },
+    "sentry": { "configured": false },
+    "resend": { "configured": false },
+    "twilio": { "configured": false },
+    "cloudflare": { "configured": false },
+    "upstash": { "configured": false },
+    "daily": { "configured": false },
+    "google_calendar": { "configured": false }
+  }
+}

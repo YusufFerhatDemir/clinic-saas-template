@@ -1,0 +1,54 @@
+# Agent Notes — {{CLINIC_NAME}}
+
+Quick reference for AI agents working on this codebase.
+
+## Key Files
+
+| Purpose | File |
+|---------|------|
+| Auth provider | `src/contexts/auth/AuthProvider.tsx` |
+| Auth state | `src/lib/auth-state-manager.ts` |
+| Session reader | `src/lib/auth-session-reader.ts` |
+| Route guards | `src/hooks/useAuthGuard.ts` |
+| Query keys | `src/lib/query-keys.ts` |
+| Sentry setup | `src/lib/sentry.ts` |
+| i18n context | `src/contexts/LanguageContext.tsx` |
+| Theme context | `src/contexts/ThemeProvider.tsx` |
+| Shared layout | `src/components/layouts/SharedLayout.tsx` |
+| Nav config | `src/config/navigation.ts` |
+| Error boundary | `src/components/ErrorBoundary.tsx` |
+
+## Database Quick Ref
+
+| Table | RLS | Notes |
+|-------|-----|-------|
+| patient_profiles | Own data + doctor access | `app_metadata->>'role'` |
+| doctor_profiles | Own data + admin access | status enum: pending/approved/rejected |
+| messages | Sender + receiver | Thread-based |
+| appointments | Patient + assigned doctor | Status lifecycle |
+| support_tickets | Own + assigned + admin | Priority-based |
+| audit_logs | Admin only | Noise-suppressed triggers |
+| phi_access_logs | Admin only | Fire-and-forget logging |
+
+## DO NOT Touch
+<!-- Dosyalar/pattern'ler: değiştirme, oku ve anla -->
+- `readSessionFromStorage()` — navigator.locks race condition fix
+- `handle_new_user()` trigger — enum cast order critical
+- `_shared/rateLimit.ts` — Redis+memory dual mode
+
+## Environment Variables
+
+See `docs/ENVIRONMENT_VARIABLES.md` for full reference.
+
+Quick: Secret'lar 3 yere set edilir:
+1. `.env` (local development)
+2. GitHub Secrets (CI/CD)
+3. Supabase Secrets (Edge Functions)
+
+## Gotchas
+
+1. **SUPABASE_ prefix in secrets**: CLI silently skips → use JWT_SIGNING_SECRET instead
+2. **Enum casts in triggers**: PL/pgSQL TEXT → enum needs explicit `::enum_type`
+3. **OAuth profile fix**: `handle_new_user()` always creates patient_profiles → fix needed for doctor/admin OAuth
+4. **app_metadata vs user_metadata**: RLS must use app_metadata (user can modify user_metadata)
+5. **Management API timeout**: ~10s limit → split large migrations

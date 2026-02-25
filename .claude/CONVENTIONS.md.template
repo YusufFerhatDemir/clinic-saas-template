@@ -1,0 +1,74 @@
+# Code Conventions — {{CLINIC_NAME}}
+
+## File Naming
+- Components: `PascalCase.tsx` (e.g., `PatientDashboard.tsx`)
+- Hooks: `camelCase.ts` with `use` prefix (e.g., `useAuthGuard.ts`)
+- Utils/lib: `kebab-case.ts` (e.g., `auth-state-manager.ts`)
+- Types: `camelCase.ts` (e.g., `supabase.ts`)
+- Migrations: `NNN_description.sql` (e.g., `001_base_schema.sql`)
+- Edge Functions: `kebab-case/index.ts` (e.g., `send-email/index.ts`)
+
+## Directory Structure
+```
+src/components/{portal}/{Feature}.tsx    # Portal-specific
+src/components/ui/{Component}.tsx        # Shared Shadcn/ui
+src/components/layouts/{Layout}.tsx      # Layout components
+src/hooks/use{Hook}.ts                   # Custom hooks
+src/lib/{utility}.ts                     # Pure utilities
+src/services/api/{service}.ts            # API services
+src/contexts/{Context}.tsx               # React contexts
+src/schemas/{domain}.ts                  # Zod schemas
+src/config/{config}.ts                   # Static config
+```
+
+## TypeScript Patterns
+- Strict mode enabled
+- Prefer `interface` for objects, `type` for unions/intersections
+- Use `z.infer<typeof schema>` for form types
+- Explicit return types on exported functions
+- No `any` — use `unknown` + type guards
+
+## React Patterns
+- Functional components only
+- Split contexts: separate read (state) and write (actions)
+- TanStack Query for server state, useState for UI state
+- React.memo on expensive list components
+- React.lazy + Suspense for code splitting
+
+## Styling
+- Tailwind CSS utility classes
+- Shadcn/ui for form controls, dialogs, tables
+- CSS variables for theme colors
+- Mobile-first responsive design
+- `h-screen flex flex-col` for full-height layouts
+
+## State Management
+- **Server state**: TanStack Query (useQuery, useMutation)
+- **Auth state**: AuthProvider split context
+- **UI state**: useState, useReducer
+- **URL state**: useUrlState hook
+- **Persistent**: localStorage via safe wrapper
+
+## Testing
+- Vitest for unit tests
+- Test files: `*.test.ts` or `*.test.tsx`
+- Mock Supabase client in unit tests
+
+## Git Commit Format
+```
+<type>(<scope>): <short description>
+
+Types: feat, fix, chore, refactor, docs, test, perf
+Scope: auth, admin, patient, doctor, ci, db, etc.
+```
+
+## Import Order
+1. React/external packages
+2. `@/contexts/*`
+3. `@/hooks/*`
+4. `@/lib/*`
+5. `@/services/*`
+6. `@/components/*`
+7. `@/types/*`
+8. Relative imports
+9. CSS/styles

@@ -1,0 +1,171 @@
+# Feature Branch CI
+# Runs on every push to feature branches (not main/develop)
+# Lint + typecheck + unit tests + targeted E2E based on changed files
+
+name: Feature Branch CI
+
+on:
+  push:
+    branches-ignore:
+      - main
+      - develop
+
+concurrency:
+  group: ci-feature-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+permissions:
+  contents: read
+
+jobs:
+  # Detect which tests to run based on changed files
+  detect-scope:
+    name: Detect Test Scope
+    runs-on: ubuntu-latest
+    outputs:
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
+      test_grep: ${{ steps.scope.outputs.test_grep }}
+      run_all: ${{ steps.scope.outputs.run_all }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect test scope
+        id: scope
+        uses: ./.github/actions/detect-test-scope
+
+  # Lint and Type Check
+  lint:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run TypeScript check
+        run: npm run typecheck
+
+      - name: Run ESLint
+        run: npm run lint
+
+  # Unit Tests
+  unit-test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run unit tests
+        run: npm run test:run
+
+  # Build Application
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [lint, unit-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build application
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.VITE_STRIPE_PUBLISHABLE_KEY }}
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          VITE_APP_ENV: ${{ secrets.VITE_APP_ENV }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build/
+          retention-days: 1
+
+  # Targeted E2E Tests (only if frontend changes detected)
+  e2e-targeted:
+    name: E2E Tests (Targeted)
+    runs-on: ubuntu-latest
+    needs: [build, detect-scope]
+    if: needs.detect-scope.outputs.run_e2e == 'true'
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
+      options: --ipc=host --user 0:0
+    env:
+      HOME: /root
+      PLAYWRIGHT_BROWSERS_PATH: /root/.cache/ms-playwright
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Dependencies
+        uses: ./.github/actions/setup-node-deps
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Playwright browsers
+        uses: ./.github/actions/setup-playwright
+        with:
+          browsers: chromium
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build/
+
+      - name: Serve build and run targeted E2E tests
+        run: |
+          npx serve build -l 5173 -s &
+          npx wait-on http://localhost:5173 --timeout 30000
+
+          if [ "${{ needs.detect-scope.outputs.run_all }}" = "true" ]; then
+            echo "Running ALL E2E tests..."
+            npx playwright test --project=chromium
+          else
+            GREP="${{ needs.detect-scope.outputs.test_grep }}"
+            echo "Running targeted E2E tests: $GREP"
+            npx playwright test --project=chromium --grep="$GREP"
+          fi
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          CI: true
+          # E2E test credentials (set in GitHub Secrets)
+          E2E_TEST_PATIENT_EMAIL: ${{ secrets.E2E_TEST_PATIENT_EMAIL }}
+          E2E_TEST_PATIENT_PASSWORD: ${{ secrets.E2E_TEST_PATIENT_PASSWORD }}
+          E2E_TEST_DOCTOR_EMAIL: ${{ secrets.E2E_TEST_DOCTOR_EMAIL }}
+          E2E_TEST_DOCTOR_PASSWORD: ${{ secrets.E2E_TEST_DOCTOR_PASSWORD }}
+          E2E_TEST_ADMIN_EMAIL: ${{ secrets.E2E_TEST_ADMIN_EMAIL }}
+          E2E_TEST_ADMIN_PASSWORD: ${{ secrets.E2E_TEST_ADMIN_PASSWORD }}
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-feature
+          path: playwright-report/
+          retention-days: 3
